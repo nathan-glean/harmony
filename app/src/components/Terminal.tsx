@@ -3,7 +3,6 @@ import { Terminal as Xterm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
-import { WebglAddon } from "@xterm/addon-webgl";
 import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "../api";
@@ -86,31 +85,24 @@ export function TerminalView({ sessionId }: { sessionId: number }) {
     term.open(screen);
 
     // The Session tabpanel mounts while hidden (`display:none`) — child effects run before the
-    // parent effect that switches to the Session tab, so at mount the element is 0×0. The WebGL
-    // renderer and `fit()` both throw against a zero-sized canvas, which (with no error boundary
-    // above) blanked the whole app. So defer all sizing-dependent setup until the terminal is
-    // actually measurable, and run it exactly once via `activate()`. The ResizeObserver below
-    // fires when the tab becomes visible, driving activation then.
-    let webgl: WebglAddon | null = null;
+    // parent effect that switches to the Session tab, so at mount the element is 0×0, where `fit()`
+    // throws against a zero-sized element (and, with no error boundary above, blanked the whole app).
+    // So defer sizing-dependent setup until the terminal is actually measurable, and run it exactly
+    // once via `activate()`. The ResizeObserver below fires when the tab becomes visible, driving
+    // activation then.
+    //
+    // NOTE: we deliberately use xterm's default (DOM) renderer, not the WebGL addon. In the macOS
+    // WKWebView the WebGL context is flaky — creation can fail and the context can be lost — and when
+    // the WebGL renderer is torn down xterm is briefly left with no renderer, so the next render
+    // (`term.write`, scroll, search) reads `this._renderer.value.dimensions` on an empty slot and
+    // throws uncaught, flashing the whole app. The DOM renderer is always xterm-managed, so that slot
+    // is never empty. GPU rendering is a marginal win for a supervised text terminal; reliability wins.
     let activated = false;
     const measurable = () => screen.clientWidth > 0 && screen.clientHeight > 0;
 
     const activate = () => {
       if (activated || !measurable()) return;
       activated = true;
-
-      // WebGL renderer: smooth, flicker-free GPU rendering, with graceful fallback to the default
-      // DOM renderer if WebGL is unavailable or its context is lost in the WKWebView.
-      try {
-        webgl = new WebglAddon();
-        webgl.onContextLoss(() => {
-          webgl?.dispose();
-          webgl = null;
-        });
-        term.loadAddon(webgl);
-      } catch {
-        webgl = null; // WebGL unsupported — DOM renderer stays active.
-      }
 
       try {
         fit.fit();
@@ -198,22 +190,12 @@ export function TerminalView({ sessionId }: { sessionId: number }) {
       onScroll.dispose();
       unlisten.then((u) => u());
       window.removeEventListener("resize", pushSize);
-      // Dispose the WebGL addon explicitly, first, while the terminal core is still alive.
-      // @xterm/addon-webgl's own dispose (which xterm would otherwise trigger from term.dispose())
-      // reaches into `this._terminal._core`, which is already torn down by then, throwing
-      // "undefined is not an object (this._terminal._core._store._isDisposed)". A throw in this
-      // effect-cleanup propagates up and blanks the panel, so tear the addon down ourselves and
-      // guard the whole teardown — there's nothing to recover on unmount.
-      try {
-        webgl?.dispose();
-      } catch {
-        /* addon already torn down (e.g. after a WebGL context loss) */
-      }
-      webgl = null;
+      // Guard teardown: a throw in effect-cleanup propagates up and blanks the panel, and there's
+      // nothing to recover on unmount.
       try {
         term.dispose();
       } catch {
-        /* xterm's internal addon teardown can race the webgl dispose — ignore on unmount */
+        /* xterm internal teardown can race a pending render — ignore on unmount */
       }
       termRef.current = null;
       searchRef.current = null;
