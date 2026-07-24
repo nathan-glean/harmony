@@ -4064,10 +4064,62 @@ fn ensure_user_path() {
     std::env::set_var("PATH", dirs.join(":"));
 }
 
+/// Give child CLI tools a UTF-8 locale. A macOS `.app` launched from Finder/Dock inherits a minimal
+/// environment with no `LANG`/`LC_*`, so libc-based tools (`claude`, `git`, `gh`, …) fall back to
+/// the C/ASCII locale and render Nerd-Font glyphs as placeholder boxes. Default `LANG` once here —
+/// from the user's macOS `AppleLocale`, else `en_US.UTF-8` — and every spawned child inherits it.
+/// Only set it when it's currently unset/empty; a terminal that already exports `LANG` (e.g.
+/// `tauri dev`) is left untouched, so this is a harmless no-op there. Best-effort.
+#[cfg(unix)]
+fn ensure_utf8_locale() {
+    if matches!(std::env::var("LANG"), Ok(v) if !v.is_empty()) {
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    let lang = {
+        // Read the user's system locale; `String::from_utf8_lossy` + the pure helper below tolerate
+        // any garbage, and an empty/failed read falls back to `en_US.UTF-8`.
+        let raw = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default();
+        applelocale_to_lang(&raw)
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let lang = "en_US.UTF-8".to_string();
+
+    std::env::set_var("LANG", lang);
+}
+
+/// Windows: no libc locale to seed, so this is a no-op.
+#[cfg(not(unix))]
+fn ensure_utf8_locale() {}
+
+/// Turn a macOS `AppleLocale` value (e.g. `en_US`, `en_GB@currency=GBP`, `zh_Hans_CN`) into a
+/// UTF-8 `LANG` value. Trims whitespace, strips any `@modifier` and `.charset` suffix, then appends
+/// `.UTF-8` when the value carries a region (contains `_`). A bare/empty/region-less value (`en`,
+/// ``) — which also covers `defaults` failing or returning nothing — falls back to `en_US.UTF-8`.
+#[cfg(target_os = "macos")]
+fn applelocale_to_lang(raw: &str) -> String {
+    let base = raw.trim();
+    let base = base.split('@').next().unwrap_or(base);
+    let base = base.split('.').next().unwrap_or(base);
+    if base.contains('_') {
+        format!("{base}.UTF-8")
+    } else {
+        "en_US.UTF-8".to_string()
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Fix PATH before anything spawns a child process (the store/hooks don't, but sessions do).
     ensure_user_path();
+    // Seed a UTF-8 LANG the same way, so children render real glyphs instead of ASCII boxes.
+    ensure_utf8_locale();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -4355,6 +4407,25 @@ mod tests {
             restart_action("proof", TurnState::Finished, false),
             RestartAction::Recover
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn applelocale_maps_region_to_utf8_lang() {
+        // A plain region locale gains the `.UTF-8` charset.
+        assert_eq!(applelocale_to_lang("en_US"), "en_US.UTF-8");
+        // An `@modifier` suffix is stripped before the charset is appended.
+        assert_eq!(applelocale_to_lang("en_GB@currency=GBP"), "en_GB.UTF-8");
+        // Script-variant locales keep every region component.
+        assert_eq!(applelocale_to_lang("zh_Hans_CN"), "zh_Hans_CN.UTF-8");
+        // A pre-existing `.charset` suffix is replaced, not doubled.
+        assert_eq!(applelocale_to_lang("en_US.ISO8859-1"), "en_US.UTF-8");
+        // Surrounding whitespace/newlines (as `defaults` prints) are trimmed.
+        assert_eq!(applelocale_to_lang("  en_US\n"), "en_US.UTF-8");
+        // A region-less value falls back to the default.
+        assert_eq!(applelocale_to_lang("en"), "en_US.UTF-8");
+        // Empty input (defaults failed / returned nothing) falls back to the default.
+        assert_eq!(applelocale_to_lang(""), "en_US.UTF-8");
     }
 
     #[test]
