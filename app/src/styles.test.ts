@@ -17,4 +17,24 @@ describe("styles.css", () => {
     expect(match).not.toBeNull();
     expect(match![1]).toContain("padding-bottom: 16px");
   });
+
+  // Accessibility: each rendered activity category carries a distinct decorative leading glyph
+  // so the states are distinguishable by shape alone (colourblind-safe), not just by hue/word.
+  it.each([
+    [".act-working", "● "],
+    [".act-waiting_on_you", "? "],
+    [".act-waiting_external", "⏳ "],
+  ])("gives %s a decorative ::before glyph", (selector, glyph) => {
+    // Match the `<selector>::before { ... }` rule and assert its `content` carries the glyph.
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = css.match(new RegExp(`${escaped}::before\\s*\\{([^}]*)\\}`));
+    expect(match).not.toBeNull();
+    expect(match![1]).toContain(`content: "${glyph}"`);
+  });
+
+  it("defines a --danger token in :root (reserved for a future blocked status)", () => {
+    const match = css.match(/:root\s*\{([^}]*)\}/);
+    expect(match).not.toBeNull();
+    expect(match![1]).toContain("--danger: #f7768e;");
+  });
 });
