@@ -38,6 +38,11 @@ export const api = {
     invoke<number>("delete_worktree_sessions", { worktreeId }),
   listWorktrees: () => invoke<WorktreeView[]>("list_worktrees"),
   worktreeDirty: (id: number) => invoke<boolean>("worktree_dirty", { id }),
+  // Uncommitted change counts that drive the "Discards N uncommitted change(s)" checklist line.
+  worktreeUncommittedCount: (id: number) =>
+    invoke<number>("worktree_uncommitted_count", { id }),
+  ticketUncommittedCount: (ticketId: number) =>
+    invoke<number>("ticket_uncommitted_count", { ticketId }),
   deleteWorktree: (id: number, force: boolean) =>
     invoke<void>("delete_worktree", { id, force }),
   cleanupTicketWorktrees: (ticketId: number, force: boolean) =>
