@@ -315,6 +315,30 @@ button:disabled { opacity: 0.5; cursor: default; }
 .actions .danger { margin-left: auto; }
 .actions .danger:hover:not(:disabled) { border-color: #f7768e; color: #f7768e; }
 
+/* Reusable destructive-confirmation checklist modal. Stacks ABOVE the ticket-detail modal
+   (z-index 50) via a higher z-index, and reuses .modal-backdrop/.modal with a compact override.
+   Each item shows ✕ (red, --danger) for what's destroyed, ✓ (green) for what survives. */
+.confirm-backdrop { z-index: 100; }
+.confirm-modal {
+  width: min(460px, 92vw); height: auto; max-height: 80vh;
+  padding: 22px; gap: 16px; overflow: auto;
+}
+.confirm-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.confirm-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 9px;
+}
+.confirm-item {
+  display: flex; align-items: baseline; gap: 10px;
+  font-size: 13px; line-height: 1.45; color: var(--text);
+}
+.confirm-glyph { flex-shrink: 0; width: 1em; text-align: center; font-weight: 700; }
+.confirm-cut .confirm-glyph { color: #f7768e; }
+.confirm-keep .confirm-glyph { color: #9ece6a; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.confirm-danger { border-color: #f7768e; color: #f7768e; }
+.confirm-danger:hover:not(:disabled) { background: #f7768e22; border-color: #f7768e; }
+
 .spec {
   width: 100%; min-height: 140px; resize: vertical;
   background: var(--bg); color: var(--text); border: 1px solid var(--border);

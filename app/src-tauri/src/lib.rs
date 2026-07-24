@@ -493,6 +493,29 @@ async fn worktree_dirty(state: State<'_, AppState>, id: i64) -> Result<bool, Str
     Ok(harmony_core::worktree::is_dirty(&wt.path).unwrap_or(false))
 }
 
+/// Uncommitted change count for a single worktree — drives the `✕ Discards N uncommitted
+/// change(s)` line in the delete-worktree checklist. 0 means clean.
+#[tauri::command]
+async fn worktree_uncommitted_count(state: State<'_, AppState>, id: i64) -> Result<usize, String> {
+    let wt = state
+        .store
+        .get_worktree(id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no such worktree")?;
+    Ok(harmony_core::worktree::uncommitted_count(&wt.path).unwrap_or(0))
+}
+
+/// Uncommitted change count across a ticket's worktrees — drives the `✕ Discards N uncommitted
+/// change(s)` line in the delete-ticket checklist. 0 means clean.
+#[tauri::command]
+async fn ticket_uncommitted_count(
+    state: State<'_, AppState>,
+    ticket_id: i64,
+) -> Result<usize, String> {
+    Ok(ticket_uncommitted(&state, ticket_id).await)
+}
+
 /// Remove ALL of a ticket's worktrees from disk + DB (keeps the ticket). Used when a
 /// ticket is moved to Done. The pushed branch/PR is unaffected. Unless `force`, refuses if any
 /// worktree has uncommitted changes (returns a `DIRTY:` error the UI confirms before retrying).
@@ -4226,6 +4249,8 @@ pub fn run() {
             list_worktrees,
             delete_worktree,
             worktree_dirty,
+            worktree_uncommitted_count,
+            ticket_uncommitted_count,
             cleanup_ticket_worktrees,
             ticket_diff,
             ticket_pr,
