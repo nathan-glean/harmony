@@ -6,6 +6,9 @@
   --text: #cdd6f4;
   --muted: #7783a1;
   --accent: #7aa2f7;
+  /* Reserved exclusively for a future "blocked" status. No current activity category may use
+     this colour — it is defined but intentionally unused today. */
+  --danger: #f7768e;
 }
 
 * { box-sizing: border-box; }
@@ -871,20 +874,31 @@ button:disabled { opacity: 0.5; cursor: default; }
   font-size: 11px; font-weight: 600; border-radius: 6px; padding: 1px 8px;
   border: 1px solid transparent;
 }
-/* Working = accent blue (gently pulsing); waiting-you = amber; waiting-external = violet. */
+/* Working = accent blue (gently pulsing); waiting-you = amber; waiting-external = violet.
+   Each category also carries a distinct decorative leading glyph (via ::before) so the states
+   are distinguishable by shape alone — colourblind-safe, not reliant on hue. The glyph is
+   pseudo-element content, so it is not part of the accessible name and screen readers announce
+   only the word (act.label). */
 .act-working {
   color: var(--accent); border-color: var(--accent); background: rgba(122, 162, 247, 0.12);
   animation: act-pulse 1.8s ease-in-out infinite;
 }
+.act-working::before { content: "● "; }
 .act-waiting_on_you {
   color: #e0af68; border-color: #e0af68; background: rgba(224, 175, 104, 0.12);
 }
+.act-waiting_on_you::before { content: "? "; }
 .act-waiting_external {
   color: #bb9af7; border-color: #bb9af7; background: rgba(187, 154, 247, 0.12);
 }
+.act-waiting_external::before { content: "⏳ "; }
 @keyframes act-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }
+}
+/* Respect reduced-motion: the ● dot + word still convey "working" without the pulse. */
+@media (prefers-reduced-motion: reduce) {
+  .act-working { animation: none; }
 }
 
 /* The orchestrator's last autonomous action on a ticket (audit line in the modal). */
