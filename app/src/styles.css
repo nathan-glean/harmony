@@ -67,6 +67,15 @@ body {
 .resume-banner .spacer { flex: 1; }
 .resume-banner button.ghost { background: transparent; color: var(--muted); }
 
+/* Self-update available banner — same shape as the resume banner, accent-tinted. */
+.update-banner {
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 16px; font-size: 13px;
+  background: var(--panel2); border-bottom: 1px solid var(--accent); color: var(--text);
+}
+.update-banner .spacer { flex: 1; }
+.update-banner button.ghost { background: transparent; color: var(--muted); }
+
 /* Same bar, for an incomplete setup: shown on every view except Setup while a required check fails. */
 .setup-banner {
   display: flex; align-items: center; gap: 12px;

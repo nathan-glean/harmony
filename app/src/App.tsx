@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { onAction } from "@tauri-apps/plugin-notification";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { Board } from "./components/Board";
 import { Sessions } from "./components/Sessions";
 import { Orchestrator } from "./components/Orchestrator";
@@ -40,6 +42,11 @@ export function App() {
   // the whole prior conversation and re-does work — a big token sink); instead we surface a manual
   // "Resume" affordance so the user opts in.
   const [resumable, setResumable] = useState<Set<number>>(new Set());
+  // A pending self-update found on launch: the version/notes for the banner, plus the live handle
+  // (held in a ref) used to download+install on the user's click.
+  const [updateInfo, setUpdateInfo] = useState<{ version: string; notes?: string } | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const updateRef = useRef<Update | null>(null);
   // Tickets whose PR is being created in the background (show a loading indicator).
   const [openingPr, setOpeningPr] = useState<Set<number>>(new Set());
   // Active tab in the ticket modal.
@@ -394,6 +401,41 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // On launch (and every 6h), check for a released update. We surface it as a banner rather than
+  // installing silently — a self-update relaunches the app and tears down live PTY sessions, so it's
+  // the user's call. Failures (offline, no release yet) are ignored.
+  useEffect(() => {
+    const look = async () => {
+      try {
+        const u = await check();
+        if (u) {
+          updateRef.current = u;
+          setUpdateInfo({ version: u.version, notes: u.body || undefined });
+        }
+      } catch {
+        /* offline / no manifest — try again next interval */
+      }
+    };
+    look();
+    const t = setInterval(look, 6 * 60 * 60 * 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Download + install the pending update, then relaunch into the new version. Live sessions are torn
+  // down and offered for manual resume by the restart-recovery banner on next launch.
+  const installUpdate = async () => {
+    const u = updateRef.current;
+    if (!u) return;
+    setUpdating(true);
+    try {
+      await u.downloadAndInstall();
+      await relaunch();
+    } catch (e) {
+      setUpdating(false);
+      flash(`Update failed: ${e}`);
+    }
+  };
+
   // Clicking an attention notification → focus the app and open that ticket. Its live
   // terminal is already attached (kept current by the poll), so it just shows.
   useEffect(() => {
@@ -692,6 +734,22 @@ export function App() {
           <button onClick={() => setView("setup")}>Open Setup</button>
           <button className="ghost" onClick={() => setSetupBannerHidden(true)}>
             Dismiss
+          </button>
+        </div>
+      )}
+
+      {updateInfo && (
+        <div className="update-banner">
+          <span>
+            Update available — <strong>harmony {updateInfo.version}</strong>. Installing restarts the
+            app; paused sessions can be resumed after.
+          </span>
+          <span className="spacer" />
+          <button onClick={installUpdate} disabled={updating}>
+            {updating ? "Installing…" : "Install & restart"}
+          </button>
+          <button className="ghost" disabled={updating} onClick={() => setUpdateInfo(null)}>
+            Later
           </button>
         </div>
       )}

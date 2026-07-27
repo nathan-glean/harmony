@@ -4271,6 +4271,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        // Self-update: the frontend checks on launch and installs on the user's click; `process`
+        // provides the relaunch afterwards. See `app/src/App.tsx` (update banner).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {
