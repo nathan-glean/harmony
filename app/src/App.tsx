@@ -827,6 +827,18 @@ export function App() {
                     })()}
                   </>
                 )}
+                {/* Worktrees are created lazily when a session starts, so a Todo ticket has
+                    nothing to open yet. Match `primary_worktree_for_ticket` — alternates aren't
+                    what the backend opens. */}
+                {worktrees.some((w) => w.ticket_id === selected.id && !w.is_alternate) && (
+                  <button
+                    className="editor-open"
+                    title="Open this ticket's worktree in your editor (set it in Settings)"
+                    onClick={() => api.openInEditor(selected.id).catch((e) => flash(String(e)))}
+                  >
+                    Code
+                  </button>
+                )}
                 {(liveTicket ?? selected).repo_id == null && (
                   <select
                     className="modal-repo-assign"
