@@ -39,6 +39,8 @@ const STUCK_IDLE_SECS: u64 = 45;
 /// A live session idle at least this long but NOT at a cleanly-finished turn (e.g. a possibly-hung
 /// tool) is ambiguous → escalate to the orchestrator's LLM judge (only when Orchestrator is on).
 const ESCALATE_IDLE_SECS: u64 = 240;
+/// Editor the "Code" button opens a ticket's worktree in when the user hasn't configured one.
+const DEFAULT_EDITOR_COMMAND: &str = "code";
 
 /// Best-effort desktop notification — the escalation channel for when the autonomous loop needs a
 /// human (e.g. the review loop is exhausted) or finishes an outward-facing step (auto-merge).
@@ -828,6 +830,49 @@ async fn open_pr_in_browser(state: State<'_, AppState>, ticket_id: i64) -> Resul
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Open the ticket's worktree in the user's editor (Settings → "Editor command", default `code`) —
+/// the local-editing analog of `open_pr_in_browser`. Only offered once the ticket has a worktree
+/// (they're created lazily when a session starts). The editor binary resolves against the
+/// login-shell PATH `ensure_user_path` merged in at startup, so a Finder-launched `.app` finds
+/// `code`/`cursor` exactly like a terminal would.
+#[tauri::command]
+async fn open_in_editor(state: State<'_, AppState>, ticket_id: i64) -> Result<(), String> {
+    let wt = state
+        .store
+        .primary_worktree_for_ticket(ticket_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("this ticket has no worktree yet")?;
+    let cmd = editor_command(&state).await;
+    tokio::task::spawn_blocking(move || spawn_editor(&cmd, &wt.path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Split a configured editor command into program + leading args, so a plain `code` and a
+/// flagged `code -n` both work. The worktree path is appended by the caller as the last argument.
+fn editor_argv(cmd: &str) -> Option<(&str, Vec<&str>)> {
+    let mut parts = cmd.split_whitespace();
+    let prog = parts.next()?;
+    Some((prog, parts.collect()))
+}
+
+/// Spawn the editor on `path` and detach — harmony never waits on it, and its stdio goes nowhere
+/// (a GUI editor's stderr chatter would otherwise leak into harmony's own).
+fn spawn_editor(cmd: &str, path: &str) -> Result<(), String> {
+    let (prog, args) =
+        editor_argv(cmd).ok_or("no editor command configured — set one in Settings")?;
+    std::process::Command::new(prog)
+        .args(args)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| harmony_core::cmd_err::spawn_error(prog, &e).to_string())
 }
 
 /// Open a URL with the OS default browser. Used as the fallback when `gh pr view --web` can't run
@@ -2833,6 +2878,38 @@ async fn set_triage_model(state: State<'_, AppState>, model: String) -> Result<(
         .map_err(|e| e.to_string())
 }
 
+/// The CLI the "Code" button launches on a ticket's worktree (`code /path/to/worktree`). Any
+/// editor that takes a directory works — `cursor`, `codium`, `subl`, `zed`, … — and flags may be
+/// included (`code -n`). Blank (or unset) means the VSCode default.
+async fn editor_command(state: &AppState) -> String {
+    let cmd = state
+        .store
+        .get_setting("editor_command")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if cmd.trim().is_empty() {
+        DEFAULT_EDITOR_COMMAND.to_string()
+    } else {
+        cmd
+    }
+}
+
+#[tauri::command]
+async fn get_editor_command(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(editor_command(&state).await)
+}
+
+#[tauri::command]
+async fn set_editor_command(state: State<'_, AppState>, cmd: String) -> Result<(), String> {
+    state
+        .store
+        .set_setting("editor_command", cmd.trim())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // ---- diff / PR pane ------------------------------------------------------
 
 #[derive(Serialize)]
@@ -4265,6 +4342,8 @@ pub fn run() {
             set_max_concurrent,
             get_triage_model,
             set_triage_model,
+            get_editor_command,
+            set_editor_command,
             get_pr_desc_autoupdate,
             set_pr_desc_autoupdate,
             update_pr_description_now,
@@ -4281,6 +4360,7 @@ pub fn run() {
             jira_detail,
             open_in_jira,
             open_pr_in_browser,
+            open_in_editor,
             open_pr,
             start_session,
             start_spec_session,
@@ -4409,6 +4489,23 @@ mod tests {
         let out = buf.push(&[0x41, 0xFF, 0x42]);
         assert_eq!(out, "A\u{FFFD}B");
         assert!(buf.pending.is_empty());
+    }
+
+    #[test]
+    fn editor_argv_splits_program_from_flags() {
+        assert_eq!(editor_argv("code"), Some(("code", vec![])));
+        assert_eq!(editor_argv("  cursor  "), Some(("cursor", vec![])));
+        assert_eq!(
+            editor_argv("code -n --wait"),
+            Some(("code", vec!["-n", "--wait"]))
+        );
+    }
+
+    #[test]
+    fn editor_argv_rejects_a_blank_command() {
+        // A blank setting must surface as an error, not spawn an empty program name.
+        assert_eq!(editor_argv(""), None);
+        assert_eq!(editor_argv("   "), None);
     }
 
     // Assert the exact ordered keystrokes `deliver_answer` sends to the TUI. Each element is
