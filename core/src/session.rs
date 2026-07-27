@@ -1515,6 +1515,12 @@ fn spawn_claude_with_env(
     permission_mode: &str,
     env: &[(String, String)],
 ) -> Result<(Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>)> {
+    // portable-pty surfaces a missing binary as an opaque PTY error string ("No such file or
+    // directory (os error 2)" from deep inside the spawn), which is the *first* thing a user
+    // without Claude Code installed would ever see from harmony. Check PATH up front so the
+    // interactive path says exactly what the headless one does (`claude.rs` → `cmd_err`).
+    crate::preflight::ensure_on_path("claude")?;
+
     let pty = native_pty_system();
     let pair = pty.openpty(PtySize {
         rows: 40,

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Ticket, Repo, SessionView, WorktreeView, SessionProgress, SpecFields, DiffComment, PrComment, CommentTarget, TicketAction, OrchestratorStatus, TranscriptMessage, SessionViewState, SessionViewMode } from "./types";
+import type { Ticket, Repo, SessionView, WorktreeView, SessionProgress, SpecFields, DiffComment, PrComment, CommentTarget, TicketAction, OrchestratorStatus, TranscriptMessage, SessionViewState, SessionViewMode, Check } from "./types";
 
 // Tauri converts camelCase JS arg keys to snake_case Rust params.
 export const api = {
@@ -93,6 +93,12 @@ export const api = {
   deleteTicket: (id: number, force: boolean) =>
     invoke<void>("delete_ticket", { ticketId: id, force }),
   jiraEnv: () => invoke<{ acli_installed: boolean; site: string | null }>("jira_env"),
+  // Prerequisite checklist behind the Setup view. Shells out to several binaries — call it on
+  // mount, on Re-check, and after a fix, never from the board poll.
+  preflight: () => invoke<Check[]>("preflight"),
+  getSetupDismissed: () => invoke<boolean>("get_setup_dismissed"),
+  setSetupDismissed: (dismissed: boolean) =>
+    invoke<void>("set_setup_dismissed", { dismissed }),
   installAcli: () => invoke<string>("install_acli"),
   jiraLogout: () => invoke<void>("jira_logout"),
   jiraSync: () => invoke<number>("jira_sync"),

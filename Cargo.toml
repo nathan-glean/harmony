@@ -1,3 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["core", "app/src-tauri"]
+
+# Inherited by both members (`license.workspace = true`).
+[workspace.package]
+license = "MIT"

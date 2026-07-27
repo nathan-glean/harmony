@@ -10,6 +10,10 @@ export function Board({
   openingPr,
   onSelect,
   onMove,
+  setupIncomplete,
+  jiraConnected,
+  onOpenSetup,
+  onNewTicket,
 }: {
   tickets: Ticket[];
   selectedId: number | null;
@@ -17,6 +21,11 @@ export function Board({
   openingPr: Set<number>;
   onSelect: (t: Ticket) => void;
   onMove: (id: number, status: string) => void;
+  /** A required prerequisite is failing — the empty board says so instead of "no tickets". */
+  setupIncomplete: boolean;
+  jiraConnected: boolean;
+  onOpenSetup: () => void;
+  onNewTicket: () => void;
 }) {
   const [overCol, setOverCol] = useState<string | null>(null);
 
@@ -100,6 +109,44 @@ export function Board({
           </div>
         );
       })}
+
+      {/* Five empty columns of `0` tell a new user nothing about what to do next. The overlay is
+          click-through (`pointer-events: none`) except for its own card, so dropping still works. */}
+      {tickets.length === 0 && (
+        <div className="board-empty">
+          <div className="board-empty-card">
+            {setupIncomplete ? (
+              <>
+                <h3>Finish setup to get started</h3>
+                <p>
+                  harmony runs your tickets with Claude Code, opens their PRs with <code>gh</code>{" "}
+                  and works in a git worktree per ticket — one of those isn't ready yet.
+                </p>
+                <div className="board-empty-actions">
+                  <button onClick={onOpenSetup}>Open Setup</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3>No tickets yet</h3>
+                <p>
+                  Tickets arrive two ways: connect Jira to pull the issues assigned to you, or create
+                  a local one — Claude interviews you to turn the idea into a spec.
+                </p>
+                <p className="board-empty-flow">
+                  From <strong>Todo</strong>, drag a ticket to <strong>In Progress</strong> and Claude
+                  implements it in its own worktree; it comes back for your review, then goes out as a
+                  PR, then <strong>Done</strong>.
+                </p>
+                <div className="board-empty-actions">
+                  <button onClick={onNewTicket}>+ New ticket</button>
+                  {!jiraConnected && <button onClick={onOpenSetup}>Connect Jira</button>}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
