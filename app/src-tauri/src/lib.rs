@@ -39,6 +39,8 @@ const STUCK_IDLE_SECS: u64 = 45;
 /// A live session idle at least this long but NOT at a cleanly-finished turn (e.g. a possibly-hung
 /// tool) is ambiguous → escalate to the orchestrator's LLM judge (only when Orchestrator is on).
 const ESCALATE_IDLE_SECS: u64 = 240;
+/// Editor the "Code" button opens a ticket's worktree in when the user hasn't configured one.
+const DEFAULT_EDITOR_COMMAND: &str = "code";
 
 /// Best-effort desktop notification — the escalation channel for when the autonomous loop needs a
 /// human (e.g. the review loop is exhausted) or finishes an outward-facing step (auto-merge).
@@ -498,6 +500,29 @@ async fn worktree_dirty(state: State<'_, AppState>, id: i64) -> Result<bool, Str
     Ok(harmony_core::worktree::is_dirty(&wt.path).unwrap_or(false))
 }
 
+/// Uncommitted change count for a single worktree — drives the `✕ Discards N uncommitted
+/// change(s)` line in the delete-worktree checklist. 0 means clean.
+#[tauri::command]
+async fn worktree_uncommitted_count(state: State<'_, AppState>, id: i64) -> Result<usize, String> {
+    let wt = state
+        .store
+        .get_worktree(id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no such worktree")?;
+    Ok(harmony_core::worktree::uncommitted_count(&wt.path).unwrap_or(0))
+}
+
+/// Uncommitted change count across a ticket's worktrees — drives the `✕ Discards N uncommitted
+/// change(s)` line in the delete-ticket checklist. 0 means clean.
+#[tauri::command]
+async fn ticket_uncommitted_count(
+    state: State<'_, AppState>,
+    ticket_id: i64,
+) -> Result<usize, String> {
+    Ok(ticket_uncommitted(&state, ticket_id).await)
+}
+
 /// Remove ALL of a ticket's worktrees from disk + DB (keeps the ticket). Used when a
 /// ticket is moved to Done. The pushed branch/PR is unaffected. Unless `force`, refuses if any
 /// worktree has uncommitted changes (returns a `DIRTY:` error the UI confirms before retrying).
@@ -876,6 +901,49 @@ async fn open_pr_in_browser(state: State<'_, AppState>, ticket_id: i64) -> Resul
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Open the ticket's worktree in the user's editor (Settings → "Editor command", default `code`) —
+/// the local-editing analog of `open_pr_in_browser`. Only offered once the ticket has a worktree
+/// (they're created lazily when a session starts). The editor binary resolves against the
+/// login-shell PATH `ensure_user_path` merged in at startup, so a Finder-launched `.app` finds
+/// `code`/`cursor` exactly like a terminal would.
+#[tauri::command]
+async fn open_in_editor(state: State<'_, AppState>, ticket_id: i64) -> Result<(), String> {
+    let wt = state
+        .store
+        .primary_worktree_for_ticket(ticket_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("this ticket has no worktree yet")?;
+    let cmd = editor_command(&state).await;
+    tokio::task::spawn_blocking(move || spawn_editor(&cmd, &wt.path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Split a configured editor command into program + leading args, so a plain `code` and a
+/// flagged `code -n` both work. The worktree path is appended by the caller as the last argument.
+fn editor_argv(cmd: &str) -> Option<(&str, Vec<&str>)> {
+    let mut parts = cmd.split_whitespace();
+    let prog = parts.next()?;
+    Some((prog, parts.collect()))
+}
+
+/// Spawn the editor on `path` and detach — harmony never waits on it, and its stdio goes nowhere
+/// (a GUI editor's stderr chatter would otherwise leak into harmony's own).
+fn spawn_editor(cmd: &str, path: &str) -> Result<(), String> {
+    let (prog, args) =
+        editor_argv(cmd).ok_or("no editor command configured — set one in Settings")?;
+    std::process::Command::new(prog)
+        .args(args)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| harmony_core::cmd_err::spawn_error(prog, &e).to_string())
 }
 
 /// Open a URL with the OS default browser. Used as the fallback when `gh pr view --web` can't run
@@ -2881,6 +2949,38 @@ async fn set_triage_model(state: State<'_, AppState>, model: String) -> Result<(
         .map_err(|e| e.to_string())
 }
 
+/// The CLI the "Code" button launches on a ticket's worktree (`code /path/to/worktree`). Any
+/// editor that takes a directory works — `cursor`, `codium`, `subl`, `zed`, … — and flags may be
+/// included (`code -n`). Blank (or unset) means the VSCode default.
+async fn editor_command(state: &AppState) -> String {
+    let cmd = state
+        .store
+        .get_setting("editor_command")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if cmd.trim().is_empty() {
+        DEFAULT_EDITOR_COMMAND.to_string()
+    } else {
+        cmd
+    }
+}
+
+#[tauri::command]
+async fn get_editor_command(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(editor_command(&state).await)
+}
+
+#[tauri::command]
+async fn set_editor_command(state: State<'_, AppState>, cmd: String) -> Result<(), String> {
+    state
+        .store
+        .set_setting("editor_command", cmd.trim())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // ---- diff / PR pane ------------------------------------------------------
 
 #[derive(Serialize)]
@@ -4112,10 +4212,62 @@ fn ensure_user_path() {
     std::env::set_var("PATH", dirs.join(":"));
 }
 
+/// Give child CLI tools a UTF-8 locale. A macOS `.app` launched from Finder/Dock inherits a minimal
+/// environment with no `LANG`/`LC_*`, so libc-based tools (`claude`, `git`, `gh`, …) fall back to
+/// the C/ASCII locale and render Nerd-Font glyphs as placeholder boxes. Default `LANG` once here —
+/// from the user's macOS `AppleLocale`, else `en_US.UTF-8` — and every spawned child inherits it.
+/// Only set it when it's currently unset/empty; a terminal that already exports `LANG` (e.g.
+/// `tauri dev`) is left untouched, so this is a harmless no-op there. Best-effort.
+#[cfg(unix)]
+fn ensure_utf8_locale() {
+    if matches!(std::env::var("LANG"), Ok(v) if !v.is_empty()) {
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    let lang = {
+        // Read the user's system locale; `String::from_utf8_lossy` + the pure helper below tolerate
+        // any garbage, and an empty/failed read falls back to `en_US.UTF-8`.
+        let raw = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default();
+        applelocale_to_lang(&raw)
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let lang = "en_US.UTF-8".to_string();
+
+    std::env::set_var("LANG", lang);
+}
+
+/// Windows: no libc locale to seed, so this is a no-op.
+#[cfg(not(unix))]
+fn ensure_utf8_locale() {}
+
+/// Turn a macOS `AppleLocale` value (e.g. `en_US`, `en_GB@currency=GBP`, `zh_Hans_CN`) into a
+/// UTF-8 `LANG` value. Trims whitespace, strips any `@modifier` and `.charset` suffix, then appends
+/// `.UTF-8` when the value carries a region (contains `_`). A bare/empty/region-less value (`en`,
+/// ``) — which also covers `defaults` failing or returning nothing — falls back to `en_US.UTF-8`.
+#[cfg(target_os = "macos")]
+fn applelocale_to_lang(raw: &str) -> String {
+    let base = raw.trim();
+    let base = base.split('@').next().unwrap_or(base);
+    let base = base.split('.').next().unwrap_or(base);
+    if base.contains('_') {
+        format!("{base}.UTF-8")
+    } else {
+        "en_US.UTF-8".to_string()
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Fix PATH before anything spawns a child process (the store/hooks don't, but sessions do).
     ensure_user_path();
+    // Seed a UTF-8 LANG the same way, so children render real glyphs instead of ASCII boxes.
+    ensure_utf8_locale();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -4283,6 +4435,8 @@ pub fn run() {
             list_worktrees,
             delete_worktree,
             worktree_dirty,
+            worktree_uncommitted_count,
+            ticket_uncommitted_count,
             cleanup_ticket_worktrees,
             ticket_diff,
             ticket_pr,
@@ -4322,6 +4476,8 @@ pub fn run() {
             set_max_concurrent,
             get_triage_model,
             set_triage_model,
+            get_editor_command,
+            set_editor_command,
             get_pr_desc_autoupdate,
             set_pr_desc_autoupdate,
             update_pr_description_now,
@@ -4341,6 +4497,7 @@ pub fn run() {
             jira_detail,
             open_in_jira,
             open_pr_in_browser,
+            open_in_editor,
             open_pr,
             start_session,
             start_spec_session,
@@ -4417,6 +4574,25 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn applelocale_maps_region_to_utf8_lang() {
+        // A plain region locale gains the `.UTF-8` charset.
+        assert_eq!(applelocale_to_lang("en_US"), "en_US.UTF-8");
+        // An `@modifier` suffix is stripped before the charset is appended.
+        assert_eq!(applelocale_to_lang("en_GB@currency=GBP"), "en_GB.UTF-8");
+        // Script-variant locales keep every region component.
+        assert_eq!(applelocale_to_lang("zh_Hans_CN"), "zh_Hans_CN.UTF-8");
+        // A pre-existing `.charset` suffix is replaced, not doubled.
+        assert_eq!(applelocale_to_lang("en_US.ISO8859-1"), "en_US.UTF-8");
+        // Surrounding whitespace/newlines (as `defaults` prints) are trimmed.
+        assert_eq!(applelocale_to_lang("  en_US\n"), "en_US.UTF-8");
+        // A region-less value falls back to the default.
+        assert_eq!(applelocale_to_lang("en"), "en_US.UTF-8");
+        // Empty input (defaults failed / returned nothing) falls back to the default.
+        assert_eq!(applelocale_to_lang(""), "en_US.UTF-8");
+    }
+
     #[test]
     fn passes_through_plain_ascii() {
         let mut buf = Utf8ChunkBuffer::new();
@@ -4469,6 +4645,23 @@ mod tests {
         let out = buf.push(&[0x41, 0xFF, 0x42]);
         assert_eq!(out, "A\u{FFFD}B");
         assert!(buf.pending.is_empty());
+    }
+
+    #[test]
+    fn editor_argv_splits_program_from_flags() {
+        assert_eq!(editor_argv("code"), Some(("code", vec![])));
+        assert_eq!(editor_argv("  cursor  "), Some(("cursor", vec![])));
+        assert_eq!(
+            editor_argv("code -n --wait"),
+            Some(("code", vec!["-n", "--wait"]))
+        );
+    }
+
+    #[test]
+    fn editor_argv_rejects_a_blank_command() {
+        // A blank setting must surface as an error, not spawn an empty program name.
+        assert_eq!(editor_argv(""), None);
+        assert_eq!(editor_argv("   "), None);
     }
 
     // Assert the exact ordered keystrokes `deliver_answer` sends to the TUI. Each element is

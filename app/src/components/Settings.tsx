@@ -37,6 +37,7 @@ export function Settings({
   const [orchestrator, setOrchestrator] = useState(false);
   const [maxConcurrent, setMaxConcurrent] = useState(3);
   const [triageModel, setTriageModel] = useState("");
+  const [editorCommand, setEditorCommand] = useState("code");
 
   useEffect(() => {
     api.getPermissionMode().then(setMode).catch(() => {});
@@ -49,6 +50,7 @@ export function Settings({
     api.getOrchestrator().then(setOrchestrator).catch(() => {});
     api.getMaxConcurrent().then(setMaxConcurrent).catch(() => {});
     api.getTriageModel().then(setTriageModel).catch(() => {});
+    api.getEditorCommand().then(setEditorCommand).catch(() => {});
   }, []);
 
   const changeMode = (m: string) => {
@@ -108,6 +110,14 @@ export function Settings({
     const v = m.trim();
     setTriageModel(v);
     api.setTriageModel(v).catch(() => {});
+  };
+
+  // Blank falls back to the backend default (`code`), so reflect that rather than leaving the
+  // field empty and implying the button won't work.
+  const changeEditorCommand = (c: string) => {
+    const v = c.trim();
+    setEditorCommand(v || "code");
+    api.setEditorCommand(v).catch(() => {});
   };
 
   const commitRename = (r: Repo) => {
@@ -201,6 +211,32 @@ export function Settings({
         <p className="muted" style={{ margin: "2px 2px 0", fontSize: 12 }}>
           Background judgments (review verdicts, triage, PR summaries) run on this model —
           cheap by default (Haiku). Interactive sessions keep your default. Blank = account default.
+        </p>
+      </div>
+
+      <h3>Editor</h3>
+      <div className="settings-add">
+        <label className="muted" title="CLI that the ticket's “Code” button launches on its worktree — `code /path/to/worktree`. Any editor that opens a directory works (cursor, codium, subl, zed); flags are allowed (e.g. `code -n`). Must be on your PATH.">
+          Editor command
+          <input
+            type="text"
+            value={editorCommand}
+            placeholder="code"
+            onChange={(e) => setEditorCommand(e.target.value)}
+            onBlur={(e) => changeEditorCommand(e.target.value)}
+            list="editor-command-suggestions"
+            style={{ width: 180, marginLeft: 8 }}
+          />
+          <datalist id="editor-command-suggestions">
+            <option value="code" />
+            <option value="cursor" />
+            <option value="codium" />
+            <option value="subl" />
+            <option value="zed" />
+          </datalist>
+        </label>
+        <p className="muted" style={{ margin: "2px 2px 0", fontSize: 12 }}>
+          The “Code” button in a ticket opens its worktree here. Blank = VSCode (<code>code</code>).
         </p>
       </div>
 

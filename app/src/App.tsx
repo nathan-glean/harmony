@@ -22,6 +22,8 @@ import { ProofPane } from "./components/ProofPane";
 import { PrComments } from "./components/PrComments";
 import { ReviewFeedback } from "./components/ReviewFeedback";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ConfirmChecklistHost, confirmChecklist } from "./components/ConfirmChecklist";
+import type { ConfirmItem } from "./components/ConfirmChecklist";
 import { api } from "./api";
 import type { Ticket, Repo, SessionView, WorktreeView, PendingQuestion, SessionProgress, SessionExit, PrDone, SessionViewMode, Check } from "./types";
 import { parseActivity, setupBlocked } from "./types";
@@ -219,9 +221,13 @@ export function App() {
   };
 
   const deleteRepo = async (id: number) => {
-    const ok = await confirm("Remove this repo from harmony? Your files on disk are untouched.", {
-      title: "Remove repo",
-      kind: "warning",
+    const ok = await confirmChecklist({
+      title: "Remove this repo from harmony?",
+      confirmLabel: "Remove repo",
+      items: [
+        { tone: "cut", text: "Removes the repo from harmony" },
+        { tone: "keep", text: "Keeps your files on disk" },
+      ],
     });
     if (!ok) return;
     try {
@@ -259,15 +265,24 @@ export function App() {
 
   const deleteWorktree = async (w: WorktreeView) => {
     try {
-      const dirty = await api.worktreeDirty(w.id);
-      const ok = await confirm(
-        dirty
-          ? `Worktree ${w.branch} has uncommitted changes. Discard them and delete?`
-          : `Delete worktree ${w.branch}? Removes it from disk and forgets its sessions.`,
-        { title: "Delete worktree", kind: "warning" }
-      );
+      // Pre-check the uncommitted count so the single checklist can fold in the dirty warning
+      // (no second confirm). When > 0 the delete is invoked forced.
+      const n = await api.worktreeUncommittedCount(w.id);
+      const items: ConfirmItem[] = [{ tone: "cut", text: "Removes the worktree from disk" }];
+      if (n > 0)
+        items.push({
+          tone: "cut",
+          text: `Discards ${n} uncommitted change${n === 1 ? "" : "s"}`,
+        });
+      items.push({ tone: "cut", text: "Forgets its sessions" });
+      items.push({ tone: "keep", text: `Keeps the branch ${w.branch}` });
+      const ok = await confirmChecklist({
+        title: `Delete worktree ${w.branch}?`,
+        confirmLabel: "Delete worktree",
+        items,
+      });
       if (!ok) return;
-      await api.deleteWorktree(w.id, dirty);
+      await api.deleteWorktree(w.id, n > 0);
       await refresh();
       flash("Worktree deleted");
     } catch (e) {
@@ -848,6 +863,18 @@ export function App() {
                     })()}
                   </>
                 )}
+                {/* Worktrees are created lazily when a session starts, so a Todo ticket has
+                    nothing to open yet. Match `primary_worktree_for_ticket` — alternates aren't
+                    what the backend opens. */}
+                {worktrees.some((w) => w.ticket_id === selected.id && !w.is_alternate) && (
+                  <button
+                    className="editor-open"
+                    title="Open this ticket's worktree in your editor (set it in Settings)"
+                    onClick={() => api.openInEditor(selected.id).catch((e) => flash(String(e)))}
+                  >
+                    Code
+                  </button>
+                )}
                 {(liveTicket ?? selected).repo_id == null && (
                   <select
                     className="modal-repo-assign"
@@ -966,18 +993,42 @@ export function App() {
                     const t = liveTicket ?? selected;
                     const hasOpenPr = !!t.pr_url && (t.pr_state === "open" || t.pr_state === "");
                     run("delete", async () => {
-                      const ok = await confirm(
-                        `Delete "${t.title}"? Removes its worktree and harmony record` +
-                          (t.jira_key ? " (not the Jira issue — it'll return on next Sync)." : ".") +
-                          (hasOpenPr ? `\n\nIts open PR #${t.pr_number} will be closed on GitHub.` : ""),
-                        { title: "Delete ticket", kind: "warning" }
-                      );
+                      // Resolve the ticket's worktree(s) + branch and pre-check the uncommitted
+                      // count so the single checklist folds in the dirty warning (no second confirm).
+                      const wts = worktrees.filter((w) => w.ticket_id === t.id);
+                      const branch = wts[0]?.branch;
+                      const n = await api.ticketUncommittedCount(t.id);
+                      const items: ConfirmItem[] = [];
+                      if (wts.length > 0)
+                        items.push({
+                          tone: "cut",
+                          text: `Removes its worktree${wts.length === 1 ? "" : "s"} from disk`,
+                        });
+                      if (n > 0)
+                        items.push({
+                          tone: "cut",
+                          text: `Discards ${n} uncommitted change${n === 1 ? "" : "s"}`,
+                        });
+                      if (hasOpenPr)
+                        items.push({
+                          tone: "cut",
+                          text: `Closes PR #${t.pr_number} and deletes its remote branch`,
+                        });
+                      items.push({ tone: "cut", text: "Forgets its sessions and harmony record" });
+                      if (branch)
+                        items.push({ tone: "keep", text: `Keeps the local branch ${branch}` });
+                      if (t.jira_key)
+                        items.push({
+                          tone: "keep",
+                          text: "Keeps the Jira issue (returns on next Sync)",
+                        });
+                      const ok = await confirmChecklist({
+                        title: `Delete "${t.title}"?`,
+                        confirmLabel: "Delete ticket",
+                        items,
+                      });
                       if (!ok) return;
-                      const done = await withDirtyConfirm(
-                        (force) => api.deleteTicket(t.id, force),
-                        `"${t.title}"`
-                      );
-                      if (!done) return;
+                      await api.deleteTicket(t.id, n > 0);
                       setSelected(null);
                       await refresh();
                       flash("Ticket deleted");
@@ -1243,6 +1294,7 @@ export function App() {
       </div>
 
       {toast && <div className="toast">{toast}</div>}
+      <ConfirmChecklistHost />
     </div>
   );
 }

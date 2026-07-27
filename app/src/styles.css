@@ -6,6 +6,9 @@
   --text: #cdd6f4;
   --muted: #7783a1;
   --accent: #7aa2f7;
+  /* Reserved exclusively for a future "blocked" status. No current activity category may use
+     this colour — it is defined but intentionally unused today. */
+  --danger: #f7768e;
 }
 
 * { box-sizing: border-box; }
@@ -320,6 +323,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 .modal-head .jira-open { padding: 2px 8px; font-size: 12px; }
 .modal-head .pr-open { padding: 2px 8px; font-size: 12px; }
+.modal-head .editor-open { padding: 2px 8px; font-size: 12px; }
 /* Persisted PR-state chip beside the ↗ PR button. */
 .pr-chip {
   padding: 2px 8px; font-size: 11px; border-radius: 6px; text-transform: capitalize;
@@ -377,6 +381,30 @@ button:disabled { opacity: 0.5; cursor: default; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .actions .danger { margin-left: auto; }
 .actions .danger:hover:not(:disabled) { border-color: #f7768e; color: #f7768e; }
+
+/* Reusable destructive-confirmation checklist modal. Stacks ABOVE the ticket-detail modal
+   (z-index 50) via a higher z-index, and reuses .modal-backdrop/.modal with a compact override.
+   Each item shows ✕ (red, --danger) for what's destroyed, ✓ (green) for what survives. */
+.confirm-backdrop { z-index: 100; }
+.confirm-modal {
+  width: min(460px, 92vw); height: auto; max-height: 80vh;
+  padding: 22px; gap: 16px; overflow: auto;
+}
+.confirm-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.confirm-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 9px;
+}
+.confirm-item {
+  display: flex; align-items: baseline; gap: 10px;
+  font-size: 13px; line-height: 1.45; color: var(--text);
+}
+.confirm-glyph { flex-shrink: 0; width: 1em; text-align: center; font-weight: 700; }
+.confirm-cut .confirm-glyph { color: #f7768e; }
+.confirm-keep .confirm-glyph { color: #9ece6a; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.confirm-danger { border-color: #f7768e; color: #f7768e; }
+.confirm-danger:hover:not(:disabled) { background: #f7768e22; border-color: #f7768e; }
 
 .spec {
   width: 100%; min-height: 140px; resize: vertical;
@@ -910,20 +938,31 @@ button:disabled { opacity: 0.5; cursor: default; }
   font-size: 11px; font-weight: 600; border-radius: 6px; padding: 1px 8px;
   border: 1px solid transparent;
 }
-/* Working = accent blue (gently pulsing); waiting-you = amber; waiting-external = violet. */
+/* Working = accent blue (gently pulsing); waiting-you = amber; waiting-external = violet.
+   Each category also carries a distinct decorative leading glyph (via ::before) so the states
+   are distinguishable by shape alone — colourblind-safe, not reliant on hue. The glyph is
+   pseudo-element content, so it is not part of the accessible name and screen readers announce
+   only the word (act.label). */
 .act-working {
   color: var(--accent); border-color: var(--accent); background: rgba(122, 162, 247, 0.12);
   animation: act-pulse 1.8s ease-in-out infinite;
 }
+.act-working::before { content: "● "; }
 .act-waiting_on_you {
   color: #e0af68; border-color: #e0af68; background: rgba(224, 175, 104, 0.12);
 }
+.act-waiting_on_you::before { content: "? "; }
 .act-waiting_external {
   color: #bb9af7; border-color: #bb9af7; background: rgba(187, 154, 247, 0.12);
 }
+.act-waiting_external::before { content: "⏳ "; }
 @keyframes act-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }
+}
+/* Respect reduced-motion: the ● dot + word still convey "working" without the pulse. */
+@media (prefers-reduced-motion: reduce) {
+  .act-working { animation: none; }
 }
 
 /* The orchestrator's last autonomous action on a ticket (audit line in the modal). */

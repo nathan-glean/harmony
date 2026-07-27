@@ -30,6 +30,21 @@ There's a longer [walkthrough recording](docs/img/walkthrough.mp4) too — the S
 empty board, and a ticket crossing all five columns. (Both clips are the real app on a scratch profile
 with demo tickets, so no session transcripts or repository contents appear in them.)
 
+A few things the columns don't show:
+
+- **Jira & GitHub, both ways.** Syncs assigned Jira issues (via `acli`), drafts a spec from the issue,
+  and writes status back on column moves. Opens a PR ready for review (via `gh`), and keeps the ticket
+  and PR in step both directions — PR merged/closed → Done, reopened → In PR Review — with an "↗ PR"
+  button and inline diff/checks.
+- **Nothing gets done twice.** The autonomous steps — re-review on new commits, the self-correcting
+  review judge → auto-fix, proof-of-work capture, CI-failure auto-fix, merge-conflict resolution and
+  gated auto-merge — all run off the same pure state machine, and each is idempotent via a durable
+  action log, so a restart never redoes work that already landed.
+- **Smart about loops & restarts.** Re-work returns to the furthest stage it reached; trivial changes
+  skip a full re-review/re-proof; and on relaunch finished sessions are recovered (not naively resumed).
+- **Supervised-first.** Every autonomous step is opt-in and capped; you watch and steer in an embedded
+  terminal, with proof, diff, review and PR tabs per ticket.
+
 How much of this happens without you is your call — see [Autonomy settings](#autonomy-settings). Out of
 the box, nothing leaves your machine unless you move a card.
 

@@ -38,6 +38,11 @@ export const api = {
     invoke<number>("delete_worktree_sessions", { worktreeId }),
   listWorktrees: () => invoke<WorktreeView[]>("list_worktrees"),
   worktreeDirty: (id: number) => invoke<boolean>("worktree_dirty", { id }),
+  // Uncommitted change counts that drive the "Discards N uncommitted change(s)" checklist line.
+  worktreeUncommittedCount: (id: number) =>
+    invoke<number>("worktree_uncommitted_count", { id }),
+  ticketUncommittedCount: (ticketId: number) =>
+    invoke<number>("ticket_uncommitted_count", { ticketId }),
   deleteWorktree: (id: number, force: boolean) =>
     invoke<void>("delete_worktree", { id, force }),
   cleanupTicketWorktrees: (ticketId: number, force: boolean) =>
@@ -83,6 +88,8 @@ export const api = {
   setMaxConcurrent: (n: number) => invoke<void>("set_max_concurrent", { n }),
   getTriageModel: () => invoke<string>("get_triage_model"),
   setTriageModel: (model: string) => invoke<void>("set_triage_model", { model }),
+  getEditorCommand: () => invoke<string>("get_editor_command"),
+  setEditorCommand: (cmd: string) => invoke<void>("set_editor_command", { cmd }),
   getAutoEndIdle: () => invoke<boolean>("get_auto_end_idle"),
   setAutoEndIdle: (enabled: boolean) => invoke<void>("set_auto_end_idle", { enabled }),
   getPrDescAutoupdate: () => invoke<boolean>("get_pr_desc_autoupdate"),
@@ -110,6 +117,7 @@ export const api = {
   openPr: (ticketId: number) => invoke<string>("open_pr", { ticketId }),
   openInJira: (ticketId: number) => invoke<void>("open_in_jira", { ticketId }),
   openPrInBrowser: (ticketId: number) => invoke<void>("open_pr_in_browser", { ticketId }),
+  openInEditor: (ticketId: number) => invoke<void>("open_in_editor", { ticketId }),
   ticketDiff: (ticketId: number) => invoke<string>("ticket_diff", { ticketId }),
   ticketPr: (ticketId: number) =>
     invoke<{ pr: any | null; checks: any[] }>("ticket_pr", { ticketId }),
