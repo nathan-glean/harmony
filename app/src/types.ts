@@ -32,6 +32,24 @@ export type Ticket = {
   pr_is_draft: number; // 0/1 — the open PR is a draft
 };
 
+// One prerequisite row in the Setup view (matches harmony_core::preflight::Check).
+// `warn` is the optional/partial state: only a failing `required` check gates anything.
+export type CheckStatus = "ok" | "warn" | "fail";
+export type Check = {
+  id: string;
+  label: string;
+  required: boolean;
+  status: CheckStatus;
+  detail: string;
+  fix: string; // copy-pasteable command, "" when there isn't a one-liner
+  docs_url: string; // "" when there's nothing to link
+};
+
+/** Whether any required check failed — what raises the Setup banner and hijacks first launch. */
+export function setupBlocked(checks: Check[]): boolean {
+  return checks.some((c) => c.required && c.status === "fail");
+}
+
 // One captured proof-of-work artifact (matches harmony_core::proof::ProofArtifact).
 export type ProofArtifact = {
   kind: "image" | "video" | "cast" | "file";

@@ -56,6 +56,11 @@ enum Cmd {
         #[arg(long, default_value_t = 8787)]
         port: u16,
     },
+    /// Check that everything harmony needs is installed, authenticated and reachable
+    Doctor {
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+    },
     /// List all Claude Code sessions harmony has run
     Sessions {
         /// Delete all ended sessions instead of listing
@@ -155,6 +160,9 @@ async fn main() -> Result<()> {
                 path,
                 project,
             } => {
+                // Same validation the desktop app applies (a git work tree with an `origin`
+                // remote), so both entry points agree on what a usable repo is.
+                harmony_core::preflight::validate_repo(&path)?;
                 let id = store.add_repo(&name, &path, project.as_deref()).await?;
                 println!("added repo #{id}: {name}");
             }
@@ -231,6 +239,9 @@ async fn main() -> Result<()> {
         },
         Cmd::Serve { port } => {
             hooks::serve_forever(store, port, None).await?;
+        }
+        Cmd::Doctor { port } => {
+            doctor(&store, port).await;
         }
         Cmd::Sessions { clear_ended } => {
             if clear_ended {
@@ -338,6 +349,55 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Print the same prerequisite checklist the app's Setup view shows — useful headless, and
+/// pasteable into a bug report. Exits non-zero when a required check failed, so it also works as a
+/// guard in a script. Unlike the app (which holds the hook port itself), the CLI can bind-probe the
+/// port for real, so it passes [`HookPort::Probe`].
+async fn doctor(store: &Store, port: u16) {
+    use harmony_core::preflight::{self, HookPort, Status};
+
+    let checks = preflight::run(store, port, HookPort::Probe).await;
+    let width = checks.iter().map(|c| c.label.len()).max().unwrap_or(0);
+
+    for required in [true, false] {
+        let group: Vec<_> = checks.iter().filter(|c| c.required == required).collect();
+        if group.is_empty() {
+            continue;
+        }
+        println!("\n{}", if required { "Required" } else { "Optional" });
+        for c in group {
+            let glyph = match c.status {
+                Status::Ok => "✓",
+                Status::Warn => "○",
+                Status::Fail => "✗",
+            };
+            // A detail can be multi-line (the per-repo problem list) — indent continuations so the
+            // columns still read as columns.
+            let detail = c.detail.replace('\n', &format!("\n     {:width$}   ", ""));
+            println!("  {glyph} {:width$}  {detail}", c.label);
+            if !c.fix.is_empty() {
+                for line in c.fix.lines() {
+                    println!("     {:width$}   $ {line}", "");
+                }
+            }
+            if !c.docs_url.is_empty() && c.status != Status::Ok {
+                println!("     {:width$}   {}", "", c.docs_url);
+            }
+        }
+    }
+
+    let failed = checks.iter().filter(|c| c.blocks()).count();
+    if failed == 0 {
+        println!("\nAll required checks passed.");
+    } else {
+        println!(
+            "\n{failed} required check(s) failed — harmony can't run a ticket end to end until \
+             they pass."
+        );
+        std::process::exit(1);
+    }
 }
 
 /// A reference to the originating Jira issue for the PR body — a browse URL when the connected

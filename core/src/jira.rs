@@ -36,7 +36,7 @@ pub struct JiraComment {
 /// launched from Finder) inherit a minimal PATH that omits `/opt/homebrew/bin` and
 /// `/usr/local/bin`, so `acli`/`brew` wouldn't be found even when installed. Prepending
 /// them fixes detection in both `tauri dev` and a packaged app.
-fn bin_path() -> String {
+pub(crate) fn bin_path() -> String {
     let mut path = std::env::var("PATH").unwrap_or_default();
     for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
         if !path.split(':').any(|d| d == extra) {
@@ -154,7 +154,7 @@ pub async fn connected_site() -> Option<String> {
     Some(extract_site(&text).unwrap_or_else(|| "connected".to_string()))
 }
 
-fn extract_site(text: &str) -> Option<String> {
+pub(crate) fn extract_site(text: &str) -> Option<String> {
     text.split_whitespace()
         .map(|t| t.trim_matches(|c: char| !c.is_ascii_graphic() || c == ',' || c == '"'))
         .find(|t| t.contains(".atlassian.net"))

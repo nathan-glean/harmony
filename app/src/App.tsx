@@ -8,6 +8,7 @@ import { Sessions } from "./components/Sessions";
 import { Orchestrator } from "./components/Orchestrator";
 import { Worktrees } from "./components/Worktrees";
 import { Settings } from "./components/Settings";
+import { Setup } from "./components/Setup";
 import { DiffPane } from "./components/DiffPane";
 import { JiraInfo } from "./components/JiraInfo";
 import { Tasks } from "./components/Tasks";
@@ -24,12 +25,12 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ConfirmChecklistHost, confirmChecklist } from "./components/ConfirmChecklist";
 import type { ConfirmItem } from "./components/ConfirmChecklist";
 import { api } from "./api";
-import type { Ticket, Repo, SessionView, WorktreeView, PendingQuestion, SessionProgress, SessionExit, PrDone, SessionViewMode } from "./types";
-import { parseActivity } from "./types";
+import type { Ticket, Repo, SessionView, WorktreeView, PendingQuestion, SessionProgress, SessionExit, PrDone, SessionViewMode, Check } from "./types";
+import { parseActivity, setupBlocked } from "./types";
 
 export function App() {
   const [view, setView] = useState<
-    "board" | "sessions" | "orchestrator" | "worktrees" | "settings"
+    "board" | "sessions" | "orchestrator" | "worktrees" | "settings" | "setup"
   >("board");
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [sessions, setSessions] = useState<SessionView[]>([]);
@@ -63,11 +64,19 @@ export function App() {
   const seeded = useRef(false);
   const lastAttention = useRef<number | null>(null);
   const autoSyncing = useRef(false);
+  // First-run navigation. `setup_dismissed` (persisted) means the user has already been past Setup
+  // once, so launch stops hijacking; `leftSetup` notices the visit that sets it.
+  const setupDismissed = useRef(false);
+  const leftSetup = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [jiraSite, setJiraSite] = useState<string | null>(null);
-  const [acliInstalled, setAcliInstalled] = useState(true);
-  const [showConnect, setShowConnect] = useState(false);
   const [repos, setRepos] = useState<Repo[]>([]);
+  // Prerequisite checks behind the Setup view. Never polled — these shell out to several binaries
+  // (see `runPreflight`), so they run on mount, on Re-check, and after an action that could fix one.
+  const [checks, setChecks] = useState<Check[]>([]);
+  const [checksLoading, setChecksLoading] = useState(true);
+  // Session-only dismissal of the setup banner (like `resumable`) — the nav dot always stays.
+  const [setupBannerHidden, setSetupBannerHidden] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newSpec, setNewSpec] = useState("");
@@ -176,10 +185,26 @@ export function App() {
     }
   };
 
+  // Re-run the prerequisite checks. Deliberately NOT part of `refresh` (the 1.5s poll): every check
+  // shells out to a binary, so it runs on mount, on an explicit Re-check, and after an action that
+  // could plausibly fix one (adding or removing a repo, installing acli).
+  const runPreflight = useCallback(async () => {
+    setChecksLoading(true);
+    try {
+      setChecks(await api.preflight());
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setChecksLoading(false);
+    }
+  }, []);
+
   const addRepo = async (name: string, path: string, project: string | null) => {
     try {
       await api.addRepo(name, path, project);
       await refresh();
+      // The repo check can flip on this, so the checklist (banner, nav dot, Setup row) follows.
+      await runPreflight();
       flash(`Added repo ${name}`);
     } catch (e) {
       flash(String(e));
@@ -208,6 +233,7 @@ export function App() {
     try {
       await api.deleteRepo(id);
       await refresh();
+      await runPreflight();
     } catch (e) {
       flash(String(e));
     }
@@ -280,10 +306,10 @@ export function App() {
     }
   };
 
+  // Only the topbar's connected-site chip needs this now; the install/login flow lives in Setup.
   const refreshJira = useCallback(async () => {
     try {
       const env = await api.jiraEnv();
-      setAcliInstalled(env.acli_installed);
       setJiraSite(env.site);
       return env;
     } catch {
@@ -299,6 +325,35 @@ export function App() {
     const t = setInterval(refresh, 1500);
     return () => clearInterval(t);
   }, [refresh, refreshJira]);
+
+  // First launch: land on Setup rather than an empty Board when something required is missing and the
+  // user has never been through Setup. Runs once — a later Re-check never moves the user around.
+  useEffect(() => {
+    (async () => {
+      const [dismissed, cs] = await Promise.all([
+        api.getSetupDismissed().catch(() => false),
+        api.preflight().catch(() => [] as Check[]),
+      ]);
+      setupDismissed.current = dismissed;
+      setChecks(cs);
+      setChecksLoading(false);
+      if (!dismissed && setupBlocked(cs)) setView("setup");
+    })();
+  }, []);
+
+  // The first time the user leaves Setup, remember it: from then on launch goes straight to the
+  // Board and the nav dot + banner carry the signal instead of hijacking startup. Watching `view`
+  // (rather than each nav button) catches every way out, including opening a ticket from a toast.
+  useEffect(() => {
+    if (view === "setup") {
+      leftSetup.current = true;
+      return;
+    }
+    if (leftSetup.current && !setupDismissed.current) {
+      setupDismissed.current = true;
+      api.setSetupDismissed(true).catch(() => {});
+    }
+  }, [view]);
 
   // Periodically pull assigned Jira issues while connected (silent, non-overlapping).
   // Runs once on connect/launch, then every 60s. Manual "Sync Jira" still works.
@@ -537,6 +592,10 @@ export function App() {
     }
   })();
 
+  // A required prerequisite is failing: the Board says so instead of "no tickets", the Setup nav
+  // button gets a dot, and every other view carries a banner.
+  const setupIncomplete = setupBlocked(checks);
+
   return (
     <div className="app">
       <header className="topbar">
@@ -562,6 +621,14 @@ export function App() {
             onClick={() => setView("worktrees")}
           >
             Worktrees
+          </button>
+          <button
+            className={view === "setup" ? "active" : ""}
+            title="Check that Claude Code, gh, git and a repo are ready"
+            onClick={() => setView("setup")}
+          >
+            Setup
+            {setupIncomplete && <span className="nav-dot" title="Something required is missing" />}
           </button>
           <button
             className={view === "settings" ? "active" : ""}
@@ -609,9 +676,25 @@ export function App() {
             </button>
           </>
         ) : (
-          <button onClick={() => setShowConnect((v) => !v)}>Connect Jira</button>
+          <button title="Set up the Jira connection in Setup" onClick={() => setView("setup")}>
+            Connect Jira
+          </button>
         )}
       </header>
+
+      {setupIncomplete && view !== "setup" && !setupBannerHidden && (
+        <div className="setup-banner">
+          <span>
+            harmony isn't fully set up yet — something it needs to run a ticket is missing or not
+            signed in.
+          </span>
+          <span className="spacer" />
+          <button onClick={() => setView("setup")}>Open Setup</button>
+          <button className="ghost" onClick={() => setSetupBannerHidden(true)}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {resumable.size > 0 && (
         <div className="resume-banner">
@@ -676,74 +759,23 @@ export function App() {
         </div>
       )}
 
-      {showConnect && !jiraSite && (
-        <div className="connect">
-          {!acliInstalled ? (
-            <>
-              <p>
-                harmony uses the <strong>Atlassian CLI (acli)</strong> for Jira — it's not
-                installed. Install it with Homebrew, or copy the commands:
-              </p>
-              <pre className="cmd">
-                brew tap atlassian/homebrew-acli{"\n"}brew install acli
-              </pre>
-              <button
-                disabled={busy !== null}
-                onClick={() =>
-                  run("install", async () => {
-                    const v = await api.installAcli();
-                    await refreshJira();
-                    flash(`Installed ${v || "acli"}`);
-                  })
-                }
-              >
-                {busy === "install" ? "Installing… (may take a minute)" : "Install with Homebrew"}
-              </button>
-              <a
-                className="link"
-                href="https://developer.atlassian.com/cloud/acli/guides/install-macos/"
-                target="_blank"
-                rel="noreferrer"
-              >
-                manual install
-              </a>
-              <button disabled={busy !== null} onClick={() => run("recheck", async () => { await refreshJira(); })}>
-                Re-check
-              </button>
-            </>
-          ) : (
-            <>
-              <p>
-                acli is installed. In a terminal, run <code>acli jira auth login</code> once
-                (opens a browser — no API key, no app registration), then re-check:
-              </p>
-              <button
-                disabled={busy !== null}
-                onClick={() =>
-                  run("recheck", async () => {
-                    const env = await refreshJira();
-                    if (env?.site) {
-                      setShowConnect(false);
-                      flash(`Connected to ${env.site}`);
-                    } else {
-                      flash("Still not connected — run `acli jira auth login` first");
-                    }
-                  })
-                }
-              >
-                {busy === "recheck" ? "Checking…" : "Re-check connection"}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
       <div className="main">
         <ErrorBoundary
           title="Something went wrong — the app hit an unexpected error"
           showReload
         >
-        {view === "settings" ? (
+        {view === "setup" ? (
+          <Setup
+            checks={checks}
+            loading={checksLoading}
+            onRecheck={async () => {
+              // The Jira row is the one check the topbar also reflects, so keep them in step.
+              await Promise.all([runPreflight(), refreshJira()]);
+            }}
+            onAddRepo={(name, path) => addRepo(name, path, null)}
+            onFlash={flash}
+          />
+        ) : view === "settings" ? (
           <Settings repos={repos} onAdd={addRepo} onRename={renameRepo} onDelete={deleteRepo} />
         ) : view === "worktrees" ? (
           <Worktrees
@@ -771,6 +803,10 @@ export function App() {
           openingPr={openingPr}
           onSelect={setSelected}
           onMove={moveTicket}
+          setupIncomplete={setupIncomplete}
+          jiraConnected={!!jiraSite}
+          onOpenSetup={() => setView("setup")}
+          onNewTicket={() => setShowNew(true)}
         />
 
         {selected && (

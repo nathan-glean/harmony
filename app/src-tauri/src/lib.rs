@@ -74,6 +74,10 @@ struct AppState {
     /// Live orchestrator status for the Orchestrator tab (last tick time + any in-flight decision).
     /// In-memory only (reset on restart); the durable history is the `orchestrator_events` log.
     orchestrator_status: Arc<Mutex<OrchestratorStatus>>,
+    /// Why the hook server's startup bind failed, or `None` when it's listening. The preflight
+    /// check reports *this* rather than probing the port: we hold it ourselves, so a bind probe
+    /// from inside the running app would always "fail" on our own listener.
+    hook_bind_error: Option<String>,
 }
 
 /// What the orchestrator is doing right now, surfaced to the Orchestrator tab.
@@ -190,9 +194,10 @@ async fn add_repo(
     path: String,
     project: Option<String>,
 ) -> Result<i64, String> {
-    if !std::path::Path::new(&path).is_dir() {
-        return Err(format!("not a directory: {path}"));
-    }
+    // A folder harmony can't branch from or push from would fail much later, mid-ticket, so it's
+    // rejected here instead (a git work tree with an `origin` remote). Repos registered before this
+    // check existed are never removed — the Setup view warns about them.
+    harmony_core::preflight::validate_repo(&path).map_err(|e| e.to_string())?;
     let project = project.filter(|p| !p.trim().is_empty());
     state
         .store
@@ -769,6 +774,49 @@ async fn jira_env() -> JiraEnv {
         acli_installed,
         site,
     }
+}
+
+// ---- preflight / setup ---------------------------------------------------
+
+/// The prerequisite checklist behind the Setup view: is `claude` installed, is `gh` authenticated,
+/// is there a usable repo, and the optional extras.
+///
+/// This shells out to half a dozen binaries, so the frontend calls it on mount, on Re-check, and
+/// after a fix — never from the 1.5s board poll.
+#[tauri::command]
+/// (An async command borrowing `State` must return a `Result` — nothing here actually fails.)
+async fn preflight(
+    state: State<'_, AppState>,
+) -> Result<Vec<harmony_core::preflight::Check>, String> {
+    let hook = match &state.hook_bind_error {
+        None => harmony_core::preflight::HookPort::Held,
+        Some(e) => harmony_core::preflight::HookPort::Unavailable(e.clone()),
+    };
+    Ok(harmony_core::preflight::run(&state.store, HOOK_PORT, hook).await)
+}
+
+/// Whether the user has already been through Setup once. While this is unset *and* a required check
+/// fails, launch lands on Setup instead of the Board; once set, launch always goes to the Board and
+/// the nav dot + banner carry the signal instead.
+#[tauri::command]
+async fn get_setup_dismissed(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state
+        .store
+        .get_setting("setup_dismissed")
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v == "on")
+        .unwrap_or(false))
+}
+
+#[tauri::command]
+async fn set_setup_dismissed(state: State<'_, AppState>, dismissed: bool) -> Result<(), String> {
+    state
+        .store
+        .set_setting("setup_dismissed", if dismissed { "on" } else { "off" })
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Install acli via Homebrew (best-effort). Returns the installed version.
@@ -4246,9 +4294,17 @@ pub fn run() {
                 // review done); the consumer task below runs them through the flow executor.
                 let (tx, mut rx) =
                     tokio::sync::mpsc::unbounded_channel::<harmony_core::hooks::SystemEvent>();
-                let _ =
+                // Keep *why* the bind failed: without the hook server, Claude's hooks can't reach
+                // us, so session tracking and the autonomy loop silently degrade. The Setup view
+                // reports this verdict (see `AppState::hook_bind_error`).
+                let hook_bind_error =
                     harmony_core::hooks::spawn_server(Arc::new(store.clone()), HOOK_PORT, Some(tx))
-                        .await;
+                        .await
+                        .err()
+                        .map(|e| e.to_string());
+                if let Some(e) = &hook_bind_error {
+                    eprintln!("[hooks] port {HOOK_PORT} unavailable: {e}");
+                }
                 handle.manage(AppState {
                     store,
                     sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -4256,6 +4312,7 @@ pub fn run() {
                     stopping: Arc::new(Mutex::new(HashSet::new())),
                     watchdog_fired: Arc::new(Mutex::new(HashMap::new())),
                     orchestrator_status: Arc::new(Mutex::new(OrchestratorStatus::default())),
+                    hook_bind_error,
                 });
                 // Recover sessions that had already finished before the restart: re-fire the
                 // completion event the missed Stop would have (advances the flow / backfills a
@@ -4431,6 +4488,9 @@ pub fn run() {
             reject_proposed_spec,
             delete_ticket,
             jira_env,
+            preflight,
+            get_setup_dismissed,
+            set_setup_dismissed,
             install_acli,
             jira_logout,
             jira_sync,
