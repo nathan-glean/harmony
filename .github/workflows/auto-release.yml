@@ -1,0 +1,65 @@
+name: Auto-release
+
+# Every merge to main auto-cuts a patch release: bump the version in lockstep, tag it, then build +
+# publish via release.yml. Opt a given merge out with `[skip release]` in its commit message.
+#
+# main is not branch-protected, so the bump commit + tag are pushed directly with GITHUB_TOKEN. We
+# then call release.yml via workflow_call rather than relying on the tag push to trigger it — a tag
+# pushed by GITHUB_TOKEN does NOT fire tag `on: push` workflows (GitHub's loop-prevention rule).
+on:
+  push:
+    branches: [main]
+
+# Serialize so rapid merges don't race on the version number / non-fast-forward pushes.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    name: Bump + tag
+    # Skip our own "Release vX.Y.Z" bump commit (prevents an infinite loop) and honour an opt-out.
+    if: ${{ !startsWith(github.event.head_commit.message, 'Release v') && !contains(github.event.head_commit.message, '[skip release]') }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Always bump on top of the current tip of main (not the stale triggering SHA), so queued
+          # runs after a prior release compute the next patch and fast-forward cleanly.
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.16.0"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Bump version in lockstep
+        id: bump
+        run: |
+          tag=$(node scripts/bump-version.mjs patch)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Commit, push, and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tag="${{ steps.bump.outputs.tag }}"
+          git commit -am "Release $tag"
+          git push origin main
+          git tag "$tag"
+          git push origin "$tag"
+
+  publish:
+    needs: tag
+    # Build + publish the just-created tag. secrets: inherit passes the signing key + GITHUB_TOKEN.
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.tag.outputs.tag }}
+    secrets: inherit
