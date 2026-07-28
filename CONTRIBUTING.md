@@ -46,22 +46,24 @@ each signal reports on its own instead of waiting behind the others.
 
 CI (`.github/workflows/ci.yml`) runs those four parallel jobs on every push/PR.
 
-**Every merge to `main` auto-cuts a release.** `.github/workflows/auto-release.yml` bumps the patch
-version in lockstep (via `scripts/bump-version.mjs`), commits `Release vX.Y.Z` + tags it on `main`,
-then calls `release.yml` to build + publish the GitHub Release (`.dmg` + signed updater artifacts).
-Installed apps pick it up via in-app auto-update on next launch. To land a PR **without** shipping a
-release, put `[skip release]` in the merge commit message.
+**Releases are cut daily, batched.** `.github/workflows/auto-release.yml` runs on a daily schedule
+(09:00 UTC) and, **only if anything merged to `main` since the last release**, bumps the patch version
+in lockstep (via `scripts/bump-version.mjs`), commits `Release vX.Y.Z` + tags it on `main`, then calls
+`release.yml` to build + publish the GitHub Release (`.dmg` + signed updater artifacts). Installed apps
+pick it up via in-app auto-update on next launch. If nothing merged that day, it skips — so users
+update **at most once a day**, not once per merge. Need it out sooner? Use the workflow's **Run
+workflow** button, or `task release` (below).
 
-> Version bumps commit straight to `main` (it isn't branch-protected) and the workflow skips its own
-> `Release v…` commit, so there's no loop. It calls `release.yml` directly rather than via the tag
-> push because a tag pushed by `GITHUB_TOKEN` can't trigger a tag `on: push` workflow.
+> "Anything merged since the last release" = `git rev-list <last v* tag>..main` is non-empty. Version
+> bumps commit straight to `main` (it isn't branch-protected). It calls `release.yml` directly rather
+> than via the tag push because a tag pushed by `GITHUB_TOKEN` can't trigger a tag `on: push` workflow.
 
-**Manual release** (a deliberate `minor`/`major`, or to release from a machine): `task release --
-<patch|minor|major|X.Y.Z>`. Run it from a **clean `main` in sync with origin**, with an authenticated
-`gh`; it bumps every version spot on a `release-vX.Y.Z` branch, opens+merges a PR (admin-merge,
-retrying while GitHub computes mergeability), fast-forwards `main`, and pushes the tag. Both paths
-share `scripts/bump-version.mjs` so they can't drift. A `workflow_dispatch` on `release.yml` builds
-without publishing — a dry run.
+**Manual release** (a deliberate `minor`/`major`, or to release right now from a machine): `task
+release -- <patch|minor|major|X.Y.Z>`. Run it from a **clean `main` in sync with origin**, with an
+authenticated `gh`; it bumps every version spot on a `release-vX.Y.Z` branch, opens+merges a PR
+(admin-merge, retrying while GitHub computes mergeability), fast-forwards `main`, and pushes the tag.
+Both paths share `scripts/bump-version.mjs` so they can't drift. A `workflow_dispatch` on `release.yml`
+builds without publishing — a dry run.
 
 ### Auto-update signing
 

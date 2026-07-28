@@ -1,16 +1,20 @@
-name: Auto-release
+name: Daily release
 
-# Every merge to main auto-cuts a patch release: bump the version in lockstep, tag it, then build +
-# publish via release.yml. Opt a given merge out with `[skip release]` in its commit message.
+# Once a day, cut a patch release IF anything has merged to main since the last release — otherwise
+# skip, so users update at most once a day (not once per merge). Bump the version in lockstep, tag it,
+# then build + publish via release.yml. Trigger a release now with the manual "Run workflow" button, or
+# from a machine with `task release`.
 #
-# main is not branch-protected, so the bump commit + tag are pushed directly with GITHUB_TOKEN. We
-# then call release.yml via workflow_call rather than relying on the tag push to trigger it — a tag
-# pushed by GITHUB_TOKEN does NOT fire tag `on: push` workflows (GitHub's loop-prevention rule).
+# main is not branch-protected, so the bump commit + tag are pushed directly with GITHUB_TOKEN. We call
+# release.yml via workflow_call rather than relying on the tag push — a tag pushed by GITHUB_TOKEN does
+# NOT fire tag `on: push` workflows (GitHub's loop-prevention rule).
 on:
-  push:
-    branches: [main]
+  schedule:
+    # 09:00 UTC daily. Change this to your preferred window (cron is UTC).
+    - cron: "0 9 * * *"
+  workflow_dispatch:
 
-# Serialize so rapid merges don't race on the version number / non-fast-forward pushes.
+# Guard against a manual run overlapping the scheduled one.
 concurrency:
   group: auto-release
   cancel-in-progress: false
@@ -20,21 +24,38 @@ permissions:
 
 jobs:
   tag:
-    name: Bump + tag
-    # Skip our own "Release vX.Y.Z" bump commit (prevents an infinite loop) and honour an opt-out.
-    if: ${{ !startsWith(github.event.head_commit.message, 'Release v') && !contains(github.event.head_commit.message, '[skip release]') }}
+    name: Bump + tag (if changed)
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.bump.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # Always bump on top of the current tip of main (not the stale triggering SHA), so queued
-          # runs after a prior release compute the next patch and fast-forward cleanly.
           ref: main
           fetch-depth: 0
+          fetch-tags: true
+
+      # Release only if main advanced past the last release tag. No prior tag → first release.
+      - name: Check for new merges since last release
+        id: check
+        run: |
+          last=$(git describe --tags --abbrev=0 --match "v*" 2>/dev/null || echo "")
+          if [ -z "$last" ]; then
+            echo "No prior release tag — releasing."
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            n=$(git rev-list "$last..HEAD" --count)
+            echo "$n commit(s) on main since $last."
+            if [ "$n" -gt 0 ]; then
+              echo "release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Nothing merged since $last — skipping today's release."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
       - uses: actions/setup-node@v4
+        if: steps.check.outputs.release == 'true'
         with:
           node-version: "24.16.0"
           cache: npm
@@ -42,11 +63,13 @@ jobs:
 
       - name: Bump version in lockstep
         id: bump
+        if: steps.check.outputs.release == 'true'
         run: |
           tag=$(node scripts/bump-version.mjs patch)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Commit, push, and tag
+        if: steps.check.outputs.release == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -58,7 +81,8 @@ jobs:
 
   publish:
     needs: tag
-    # Build + publish the just-created tag. secrets: inherit passes the signing key + GITHUB_TOKEN.
+    # Only when the tag job actually cut a release. secrets: inherit passes the signing key + token.
+    if: ${{ needs.tag.outputs.tag != '' }}
     uses: ./.github/workflows/release.yml
     with:
       ref: ${{ needs.tag.outputs.tag }}
