@@ -1,14 +1,21 @@
 name: Release
 
-# Cut a GitHub Release with an installable macOS .dmg whenever a v* tag is pushed.
-# Flow: `task release -- <bump>` bumps every version file in lockstep on a release branch,
-# opens+merges a PR into main, then tags the merged commit vX.Y.Z and pushes the tag — which
-# fires this workflow. tauri-action builds the bundle and uploads it. `workflow_dispatch`
-# builds without publishing (a dry run).
+# Build + publish a GitHub Release (macOS .dmg + signed updater artifacts) for a version tag.
+# Triggered three ways:
+#   - a `v*` tag push (a human `task release`),
+#   - `workflow_call` from auto-release.yml with the just-created tag as `ref` (auto-release on
+#     merge — a tag pushed by GITHUB_TOKEN can't trigger the tag `push` event, so we call directly),
+#   - `workflow_dispatch` (builds only, no release — a dry run).
 on:
   push:
     tags:
       - "v*"
+  workflow_call:
+    inputs:
+      ref:
+        description: "Tag (or ref) to build + publish, e.g. v0.1.2"
+        required: true
+        type: string
   workflow_dispatch:
 
 permissions:
@@ -21,15 +28,20 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Build the requested tag (workflow_call) or the pushed tag; default to the triggering ref.
+          ref: ${{ inputs.ref || github.ref }}
 
-      # A v* tag must match the app version (kept in lockstep by `task release`), so the built
-      # bundle + updater manifest carry the version the tag advertises. Fail fast on a mismatch.
+      # The tag must match the app version (kept in lockstep by the bump), so the built bundle +
+      # updater manifest carry the version the tag advertises. Fail fast on a mismatch. Skipped for a
+      # workflow_dispatch dry run (no tag).
       - name: Verify tag matches app version
-        if: github.ref_type == 'tag'
+        if: inputs.ref || github.ref_type == 'tag'
         run: |
           conf=$(grep -m1 '"version"' app/src-tauri/tauri.conf.json | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')
-          tag="${GITHUB_REF_NAME#v}"
-          [ "$conf" = "$tag" ] || { echo "::error::tag v$tag != tauri.conf.json version $conf — run 'task release' to bump in lockstep"; exit 1; }
+          ref="${{ inputs.ref || github.ref_name }}"
+          tag="${ref#v}"
+          [ "$conf" = "$tag" ] || { echo "::error::tag v$tag != tauri.conf.json version $conf — versions out of lockstep"; exit 1; }
 
       - uses: actions/setup-node@v4
         with:
@@ -56,8 +68,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-          releaseName: harmony ${{ github.ref_name }}
+          tagName: ${{ inputs.ref || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          releaseName: harmony ${{ inputs.ref || github.ref_name }}
           releaseDraft: false
           prerelease: false
           args: ""

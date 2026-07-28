@@ -12,16 +12,8 @@
 // works when `main` is branch-protected.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { ROOT, TAURI_CONF, readJSON, currentVersion, nextVersion, applyBump } from "./bump-version.mjs";
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const APP = join(ROOT, "app");
-const p = (rel) => join(ROOT, rel);
-
-// The authoritative version source (what the bundle + updater manifest use).
-const TAURI_CONF = "app/src-tauri/tauri.conf.json";
 // PR mergeability is computed asynchronously by GitHub, so a merge right after `gh pr create` often
 // isn't ready yet — retry a few times before giving up.
 const MAX_MERGE_ATTEMPTS = 10;
@@ -64,37 +56,6 @@ function firstLine(s) {
   return (s || "").split("\n").find((l) => l.trim() !== "") || "";
 }
 
-function readJSON(rel) {
-  return JSON.parse(readFileSync(p(rel), "utf8"));
-}
-
-function writeJSON(rel, obj) {
-  writeFileSync(p(rel), JSON.stringify(obj, null, 2) + "\n");
-}
-
-// Replace only the FIRST match (regex is non-global) and require it to change something.
-function replaceOnce(rel, regex, repl) {
-  const before = readFileSync(p(rel), "utf8");
-  const after = before.replace(regex, repl);
-  if (after === before) die(`no version match in ${rel} (pattern ${regex})`);
-  writeFileSync(p(rel), after);
-}
-
-function nextVersion(cur, bump) {
-  if (/^\d+\.\d+\.\d+$/.test(bump)) return bump; // explicit version
-  const [maj, min, pat] = cur.split(".").map(Number);
-  switch (bump) {
-    case "major":
-      return `${maj + 1}.0.0`;
-    case "minor":
-      return `${maj}.${min + 1}.0`;
-    case "patch":
-      return `${maj}.${min}.${pat + 1}`;
-    default:
-      die(`invalid bump "${bump}" — use patch | minor | major | X.Y.Z`);
-  }
-}
-
 // ---- preconditions (loud, fail fast) ----
 const bump = process.argv[2];
 if (!bump) die("usage: node scripts/release.mjs <patch|minor|major|X.Y.Z>");
@@ -124,9 +85,14 @@ if (ahead !== "0") {
 }
 
 // ---- compute the target version + tag ----
-const current = readJSON(TAURI_CONF).version;
-if (!/^\d+\.\d+\.\d+$/.test(current)) die(`current version "${current}" in ${TAURI_CONF} is not X.Y.Z`);
-const version = nextVersion(current, bump);
+let current;
+let version;
+try {
+  current = currentVersion();
+  version = nextVersion(current, bump);
+} catch (e) {
+  die(e.message);
+}
 if (version === current) die(`version is already ${version}`);
 const tag = `v${version}`;
 const relBranch = `release-${tag}`;
@@ -150,34 +116,10 @@ try {
 
 // ---- bump every version spot in lockstep, on a fresh release branch ----
 git("checkout", "-b", relBranch);
-
-// JSON: tauri.conf.json + package.json (single `.version`).
-for (const rel of [TAURI_CONF, "app/package.json"]) {
-  const j = readJSON(rel);
-  j.version = version;
-  writeJSON(rel, j);
-}
-
-// package-lock.json: regenerate from the bumped package.json so it can't drift out of lockstep — CI's
-// `npm ci` validates it strictly and fails on any mismatch. `--package-lock-only` rewrites only the
-// lockfile (no node_modules install).
-const lockGen = capture("npm", ["install", "--package-lock-only"], { cwd: APP, stdio: ["ignore", "inherit", "inherit"] });
-if (!lockGen.ok) {
-  die("`npm install --package-lock-only` failed — can't regenerate app/package-lock.json in lockstep");
-}
-const lock = readJSON("app/package-lock.json");
-if (lock.version !== version || (lock.packages && lock.packages[""] && lock.packages[""].version !== version)) {
-  die(`app/package-lock.json did not update to ${version} — lockfile would drift, aborting`);
-}
-
-// TOML: the `[package]` version is the first `version = "..."` line in each manifest.
-for (const rel of ["app/src-tauri/Cargo.toml", "core/Cargo.toml"]) {
-  replaceOnce(rel, /^version = "[^"]*"/m, `version = "${version}"`);
-}
-
-// Cargo.lock: the `version` line right after each workspace crate's `name`.
-for (const crate of ["harmony-app", "harmony-core"]) {
-  replaceOnce("Cargo.lock", new RegExp(`(name = "${crate}"\\nversion = )"[^"]*"`), `$1"${version}"`);
+try {
+  applyBump(version); // shared with the auto-release workflow (scripts/bump-version.mjs)
+} catch (e) {
+  die(e.message);
 }
 
 // ---- commit + push the release branch ----

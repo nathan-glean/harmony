@@ -44,28 +44,41 @@ each signal reports on its own instead of waiting behind the others.
 
 ## Releasing
 
-CI (`.github/workflows/ci.yml`) runs those four parallel jobs on every push/PR. Releases are cut
-deliberately (never per-PR) and built + published by `.github/workflows/release.yml` on a `v*` tag.
+CI (`.github/workflows/ci.yml`) runs those four parallel jobs on every push/PR.
 
-Bump the version and publish with one command (semantic versioning — `patch` | `minor` | `major`, or
-an explicit `X.Y.Z`):
+**Releases are cut daily, batched.** `.github/workflows/auto-release.yml` runs on a daily schedule
+(09:00 UTC) and, **only if anything merged to `main` since the last release**, bumps the patch version
+in lockstep (via `scripts/bump-version.mjs`), commits `Release vX.Y.Z` + tags it on `main`, then calls
+`release.yml` to build + publish the GitHub Release (`.dmg` + signed updater artifacts). Installed apps
+pick it up via in-app auto-update on next launch. If nothing merged that day, it skips — so users
+update **at most once a day**, not once per merge. Need it out sooner? Use the workflow's **Run
+workflow** button, or `task release` (below).
 
-```sh
-task release -- minor      # bumps every version file, opens+merges a Release PR, tags vX.Y.Z
-```
+> "Anything merged since the last release" = `git rev-list <last v* tag>..main` is non-empty. Version
+> bumps commit straight to `main` (it isn't branch-protected). It calls `release.yml` directly rather
+> than via the tag push because a tag pushed by `GITHUB_TOKEN` can't trigger a tag `on: push` workflow.
 
-Run it from a **clean `main` that's in sync with origin**, with an authenticated `gh`. `task release`
-updates all version spots together (`tauri.conf.json`, both `Cargo.toml`, `package.json` +
-`package-lock.json` — regenerated so it can't drift and fail `npm ci` — and `Cargo.lock`) on a
-`release-vX.Y.Z` branch, opens a PR with `gh`, merges it (retrying while GitHub computes
-mergeability), fast-forwards your local `main`, then tags the merged commit and pushes the tag. This
-PR-based flow lands cleanly even when `main` is branch-protected. The tag push builds the
-Apple-Silicon `.dmg` and attaches it to a new GitHub Release (a CI guard rejects a tag that doesn't
-match the app version). A manual **Run workflow** / `workflow_dispatch` builds without publishing — a
-dry run.
+**Manual release** (a deliberate `minor`/`major`, or to release right now from a machine): `task
+release -- <patch|minor|major|X.Y.Z>`. Run it from a **clean `main` in sync with origin**, with an
+authenticated `gh`; it bumps every version spot on a `release-vX.Y.Z` branch, opens+merges a PR
+(admin-merge, retrying while GitHub computes mergeability), fast-forwards `main`, and pushes the tag.
+Both paths share `scripts/bump-version.mjs` so they can't drift. A `workflow_dispatch` on `release.yml`
+builds without publishing — a dry run.
 
-The DMG is unsigned; to ship a notarized, double-click-installable build later, add a `bundle.macOS`
-signing block to `tauri.conf.json` and the Apple signing secrets to the release workflow.
+### Auto-update signing
+
+The updater artifacts are signed with a **minisign** key so clients can verify updates (independent of
+Apple codesigning — this works for the unsigned app). The **public** key lives in `tauri.conf.json`
+(`plugins.updater.pubkey`); the **private** key + its password are the `TAURI_SIGNING_PRIVATE_KEY` /
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` GitHub secrets, passed to `tauri-action`. Rotating the key means
+regenerating the pair (`tauri signer generate`), updating both the secret and the committed pubkey —
+they must match or clients reject updates. Because `createUpdaterArtifacts` is on, a **local**
+`task tauri:build` (bundling) now needs `TAURI_SIGNING_PRIVATE_KEY` in the environment; `task
+tauri:dev` doesn't.
+
+The DMG is unsigned by **Apple**; to ship a notarized, double-click-installable build later, add a
+`bundle.macOS` signing block to `tauri.conf.json` and the Apple signing secrets to the release
+workflow.
 
 ## Layout
 

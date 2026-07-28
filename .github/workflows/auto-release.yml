@@ -1,0 +1,89 @@
+name: Daily release
+
+# Once a day, cut a patch release IF anything has merged to main since the last release — otherwise
+# skip, so users update at most once a day (not once per merge). Bump the version in lockstep, tag it,
+# then build + publish via release.yml. Trigger a release now with the manual "Run workflow" button, or
+# from a machine with `task release`.
+#
+# main is not branch-protected, so the bump commit + tag are pushed directly with GITHUB_TOKEN. We call
+# release.yml via workflow_call rather than relying on the tag push — a tag pushed by GITHUB_TOKEN does
+# NOT fire tag `on: push` workflows (GitHub's loop-prevention rule).
+on:
+  schedule:
+    # 09:00 UTC daily. Change this to your preferred window (cron is UTC).
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+
+# Guard against a manual run overlapping the scheduled one.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    name: Bump + tag (if changed)
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      # Release only if main advanced past the last release tag. No prior tag → first release.
+      - name: Check for new merges since last release
+        id: check
+        run: |
+          last=$(git describe --tags --abbrev=0 --match "v*" 2>/dev/null || echo "")
+          if [ -z "$last" ]; then
+            echo "No prior release tag — releasing."
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            n=$(git rev-list "$last..HEAD" --count)
+            echo "$n commit(s) on main since $last."
+            if [ "$n" -gt 0 ]; then
+              echo "release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Nothing merged since $last — skipping today's release."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.release == 'true'
+        with:
+          node-version: "24.16.0"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Bump version in lockstep
+        id: bump
+        if: steps.check.outputs.release == 'true'
+        run: |
+          tag=$(node scripts/bump-version.mjs patch)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Commit, push, and tag
+        if: steps.check.outputs.release == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tag="${{ steps.bump.outputs.tag }}"
+          git commit -am "Release $tag"
+          git push origin main
+          git tag "$tag"
+          git push origin "$tag"
+
+  publish:
+    needs: tag
+    # Only when the tag job actually cut a release. secrets: inherit passes the signing key + token.
+    if: ${{ needs.tag.outputs.tag != '' }}
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.tag.outputs.tag }}
+    secrets: inherit

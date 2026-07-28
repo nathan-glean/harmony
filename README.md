@@ -83,6 +83,9 @@ terminal.
    xattr -cr /Applications/harmony.app
    ```
 
+After that first install, harmony **updates itself** — on launch it checks for a new release and
+offers a one-click "Install & restart", so you won't need to download a DMG again.
+
 ## Your first ticket
 
 1. **Clear the Setup view.** harmony opens on **Setup** until every required row is a `✓`. Any row that
