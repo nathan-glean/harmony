@@ -8,6 +8,17 @@ implement themselves.
 
 ![The harmony board](docs/img/board.png)
 
+## Download
+
+[![Latest release](https://img.shields.io/github/v/release/nathan-glean/harmony?label=latest&sort=semver)](../../releases/latest)
+
+**[Download the latest release](../../releases/latest)** — grab the `harmony_*_aarch64.dmg` from the
+Releases page (Apple Silicon Mac, macOS). See [Install](#install) below for the one-time step to open
+an unsigned app.
+
+After the first install, harmony **updates itself**: it checks for a new version on launch and offers a
+one-click "Install & restart", so you won't need to download a DMG again.
+
 ## How it works
 
 Each ticket moves through five columns, and harmony does something concrete at each one:
